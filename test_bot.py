@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import Mock
 
-from bot import Bot, NEW, SKIP, SUPPORT
+from bot import Bot, CANCEL, NEW, SKIP, SUPPORT, UNBIND
 from telegram_api import APIError
 
 
@@ -166,3 +166,27 @@ class BotTest(unittest.TestCase):
             text = api.call_args.kwargs['text']
             self.assertIn('Приём заявок пока не настроен.', text)
             self.assertIn(hint, text)
+
+    def test_unbind(self):
+        owner = 8940835512
+        msg = lambda text, uid: {'from': {'id': uid}, 'chat': {'id': uid, 'type': 'private'}, 'text': text}
+        self.submit()
+        self.bot.private(msg(UNBIND[1], 12345))
+        self.assertEqual(self.sent(12345)[-1]['text'], 'Нет доступа.')
+        self.assertEqual(self.bot.channel, '@public')
+        self.bot.private(msg(UNBIND[1], owner))
+        self.assertIsNone(self.bot.channel)
+        self.assertIn('Приём заявок остановлен.', self.sent(owner)[-2]['text'])
+        rows = self.sent(owner)[-1]['reply_markup']['keyboard']
+        self.assertEqual(rows[-2:], [[UNBIND[2]], [CANCEL]])
+        self.bot.private(msg(UNBIND[2], owner))
+        self.assertEqual(self.bot.group, -1)
+        self.assertIn('завершите проверку', self.sent(owner)[-1]['text'])
+        self.click('reject:1')
+        self.bot.private(msg(UNBIND[2], owner))
+        self.assertIsNone(self.bot.group)
+        restarted = Bot(self.api, self.bot.db, {'moderation_chat': -1, 'channel': '@public'}, 'mybot')
+        self.assertIsNone(restarted.channel)
+        self.assertIsNone(restarted.group)
+        restarted.private(msg(NEW, 12345))
+        self.assertIn('Приём заявок пока не настроен.', self.sent(12345)[-1]['text'])

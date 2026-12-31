@@ -17,6 +17,8 @@ CONTACTS = {'По боту': '@serenitelifonova', 'По постам': '@Endonid
 OWNER = 8940835512
 SETUP_USERS = {OWNER, 1963931732}
 TARGETS = {1: '📢 Канал публикаций', 2: '👥 Группа модерации'}
+UNBIND = {1: '🔓 Отвязать канал', 2: '🔓 Отвязать группу'}
+UNBOUND = {1: '🔓 Канал публикаций отвязан.', 2: '🔓 Группа модерации отвязана.'}
 HELLO = ('Привет! 👋 Это «Ищу тебя Энгельс» — бот, который помогает найти человека, '
          'с которым вы познакомились, но не успели обменяться контактами.\n\n'
          '<b>Как это работает:</b>\n'
@@ -38,11 +40,11 @@ def keyboard(*rows):
 class Bot:
     def __init__(self, api, db, config, username):
         self.api, self.db = api, db
-        self.group, self.channel = config.get('moderation_chat'), config.get('channel')
+        handle = str(config.get('channel'))
+        self.defaults = {'group': config.get('moderation_chat'), 'channel': config.get('channel'),
+                         'url': config.get('channel_url') or (f'https://t.me/{handle[1:]}' if handle.startswith('@') else '')}
         self.drafts = {}
         self.bot_url = f'https://t.me/{username}'
-        handle = str(self.channel)
-        self.channel_url = config.get('channel_url') or (f'https://t.me/{handle[1:]}' if handle.startswith('@') else '')
         db.row_factory = sqlite3.Row
         db.executescript('''
             CREATE TABLE IF NOT EXISTS bindings(kind INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, url TEXT);
@@ -55,20 +57,26 @@ class Bot:
         self.load_bindings()
 
     def load_bindings(self):
+        self.group, self.channel, self.channel_url = (
+            self.defaults['group'], self.defaults['channel'], self.defaults['url'])
         for kind, chat_id, url in self.db.execute('SELECT kind, chat_id, url FROM bindings'):
             if kind == 1:
-                self.channel, self.channel_url = chat_id, url
+                self.channel = chat_id or None
+                self.channel_url = url if chat_id else self.defaults['url']
             elif kind == 2:
-                self.group = chat_id
+                self.group = chat_id or None
         links = [('👉 Отправить пост', self.bot_url), ('🏆 Ищу тебя Энгельс', self.channel_url)]
         self.footer = '\n'.join(f'<a href="{escape(url)}">{label}</a>' for label, url in links if url)
 
     def binding_menu(self):
         rows = [[{'text': label, 'request_chat': {'request_id': kind, 'chat_is_channel': kind == 1,
                                                    'bot_is_member': True}}] for kind, label in TARGETS.items()]
+        bound = {1: self.channel, 2: self.group}
+        rows += [[UNBIND[kind]] for kind in TARGETS if bound[kind]]
         return self.send(OWNER, f'<b>🔗 Привязки</b>\nКанал: {escape(str(self.channel or "не задан"))}\n'
                          f'Группа: {self.group or "не задана"}\n\nДобавьте бота администратором, затем выберите '
                          'канал или закрытую группу. Выбор сразу заменит текущую привязку. '
+                         'Кнопка «Отвязать» отключает чат до новой привязки. '
                          'В группе будут видны данные авторов.',
                          {'keyboard': rows + [[CANCEL]], 'resize_keyboard': True})
 
@@ -127,6 +135,16 @@ class Bot:
         self.send(OWNER, f'✅ {TARGETS[kind]}: {title} (<code>{chat["id"]}</code>).\n'
                          'Изменить привязку: /bind', MENU)
 
+    def unbind(self, kind):
+        if kind == 2 and self.busy():
+            return self.send(OWNER, 'Сначала завершите проверку заявок в группе. Привязка не изменена.')
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO bindings(kind, chat_id, url) VALUES(?,?,?)', (kind, 0, ''))
+        self.load_bindings()
+        note = ' Приём заявок остановлен.' if not self.group or not self.channel else ''
+        self.send(OWNER, UNBOUND[kind] + note)
+        return self.binding_menu()
+
     def send(self, chat, text, markup=None, photo=None):
         args = {'chat_id': chat, 'parse_mode': 'HTML'}
         if markup is not None:
@@ -161,6 +179,11 @@ class Bot:
             if 'chat_shared' in msg:
                 return self.bind(msg['chat_shared'])
             return self.binding_menu()
+        kind = next((kind for kind, label in UNBIND.items() if label == text), 0)
+        if kind:
+            if uid != OWNER:
+                return self.send(uid, 'Нет доступа.')
+            return self.unbind(kind)
         if self.blocked(uid):
             return self.send(uid, 'Вы заблокированы.')
         if text in (CANCEL, '/cancel') or text.split(' ')[0] == '/start':
