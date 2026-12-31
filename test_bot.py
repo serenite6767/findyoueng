@@ -134,3 +134,35 @@ class BotTest(unittest.TestCase):
         self.bot.callback({'from': {'id': 99}, 'id': 'q', 'data': 'accept:1',
                            'message': {'chat': {'id': -4}, 'message_id': 52}})
         self.assertIn('t.me/updated', self.sent(-5)[0]['text'])
+
+    def added(self, uid, chat, status, publish=True):
+        member = {'status': status, 'can_post_messages': publish} if status == 'administrator' else {'status': status}
+        self.bot.handle({'my_chat_member': {'from': {'id': uid}, 'chat': chat, 'new_chat_member': member}})
+
+    def test_auto_binding(self):
+        owner, channel = 8940835512, {'id': -5, 'type': 'channel', 'title': 'Канал', 'username': 'updated'}
+        self.added(12345, channel, 'administrator')
+        self.assertEqual(self.bot.channel, '@public')
+        self.added(owner, channel, 'member')
+        self.assertIn('администратором', self.sent(owner)[-1]['text'])
+        self.added(owner, channel, 'administrator', publish=False)
+        self.assertIn('публиковать', self.sent(owner)[-1]['text'])
+        self.assertEqual(self.bot.channel, '@public')
+        self.added(owner, channel, 'administrator')
+        self.assertEqual(self.bot.channel, -5)
+        self.assertIn('t.me/updated', self.bot.footer)
+        self.added(owner, {'id': -4, 'type': 'supergroup', 'title': 'Группа'}, 'administrator')
+        self.assertEqual(self.bot.group, -4)
+        self.submit()
+        self.assertEqual(len(self.sent(-4)), 1)
+        self.added(owner, {'id': -4, 'type': 'supergroup', 'title': 'Группа'}, 'left')
+        self.assertEqual(self.bot.group, -4)
+
+    def test_not_configured(self):
+        api = Mock(return_value={'message_id': 1})
+        bot = Bot(api, self.bot.db, {}, 'mybot')
+        for uid, hint in ((12345, 'поддержк'), (8940835512, '/bind')):
+            bot.private({'from': {'id': uid}, 'chat': {'id': uid, 'type': 'private'}, 'text': NEW})
+            text = api.call_args.kwargs['text']
+            self.assertIn('Приём заявок пока не настроен.', text)
+            self.assertIn(hint, text)

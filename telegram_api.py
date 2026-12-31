@@ -1,6 +1,6 @@
 import json
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 
 class APIError(Exception):
@@ -19,8 +19,10 @@ class Telegram:
                 result = json.load(response)
         except HTTPError as exc:
             if exc.code >= 500:
-                raise OSError(f'Telegram HTTP {exc.code}') from None
+                raise OSError(f'{method}: Telegram HTTP {exc.code}') from None
             result = json.load(exc)
+        except OSError as exc:
+            raise OSError(f"{method}: {getattr(exc, 'reason', exc)}") from None
         if not result['ok']:
             raise APIError(f"{method}: {result['description']}")
         return result['result']

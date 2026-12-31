@@ -72,6 +72,19 @@ class Bot:
                          'В группе будут видны данные авторов.',
                          {'keyboard': rows + [[CANCEL]], 'resize_keyboard': True})
 
+    def busy(self):
+        return bool(self.db.execute(
+            "SELECT 1 FROM posts WHERE status='publishing' OR (status='pending' AND review_id IS NOT NULL) LIMIT 1"
+        ).fetchone())
+
+    def save_binding(self, kind, target, url):
+        if kind == 2 and target != self.group and self.busy():
+            return False
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO bindings(kind, chat_id, url) VALUES(?,?,?)', (kind, target, url))
+        self.load_bindings()
+        return True
+
     def bind(self, shared):
         kind, target = shared.get('request_id'), shared.get('chat_id')
         if kind not in TARGETS or not target:
@@ -83,21 +96,36 @@ class Bot:
                 return self.send(OWNER, 'Неверный тип чата. Выберите другой.')
             bot = self.api('getChatMember', chat_id=target, user_id=self.api('getMe')['id'])
             owner = self.api('getChatMember', chat_id=target, user_id=OWNER)
-        except (APIError, OSError):
+        except (APIError, OSError) as exc:
+            logging.warning('Проверка прав %s: %s', target, exc)
             return self.send(OWNER, 'Не удалось проверить права. Проверьте доступ бота и повторите /bind.')
         if owner['status'] not in ('administrator', 'creator') or bot['status'] != 'administrator':
             return self.send(OWNER, 'Вы и бот должны быть администраторами выбранного чата.')
         if kind == 1 and not bot.get('can_post_messages'):
             return self.send(OWNER, 'Дайте боту право публиковать сообщения в канале.')
-        if kind == 2 and target != self.group and self.db.execute(
-                "SELECT 1 FROM posts WHERE status='publishing' OR (status='pending' AND review_id IS NOT NULL) LIMIT 1").fetchone():
-            return self.send(OWNER, 'Сначала завершите проверку заявок в текущей группе. Привязка не изменена.')
         url = 'https://t.me/' + info['username'] if kind == 1 and info.get('username') else ''
-        with self.db:
-            self.db.execute('INSERT OR REPLACE INTO bindings(kind, chat_id, url) VALUES(?,?,?)', (kind, target, url))
-        self.load_bindings()
+        if not self.save_binding(kind, target, url):
+            return self.send(OWNER, 'Сначала завершите проверку заявок в текущей группе. Привязка не изменена.')
         return self.send(OWNER, f'✅ {TARGETS[kind]}: {escape(info["title"])} (<code>{target}</code>).\n'
                          'Изменить другую привязку: /bind', MENU)
+
+    def added(self, change):
+        chat, status = change['chat'], change['new_chat_member']
+        kind = 1 if chat['type'] == 'channel' else 2 if chat['type'] in ('group', 'supergroup') else 0
+        if not kind or change['from']['id'] != OWNER:
+            return
+        title = escape(chat.get('title') or str(chat['id']))
+        if status['status'] == 'member':
+            return self.send(OWNER, f'Сделайте бота администратором «{title}», чтобы привязать чат.')
+        if status['status'] != 'administrator':
+            return
+        if kind == 1 and not status.get('can_post_messages'):
+            return self.send(OWNER, f'Дайте боту право публиковать сообщения в «{title}» и повторите.')
+        url = 'https://t.me/' + chat['username'] if kind == 1 and chat.get('username') else ''
+        if not self.save_binding(kind, chat['id'], url):
+            return self.send(OWNER, 'Сначала завершите проверку заявок в текущей группе. Привязка не изменена.')
+        self.send(OWNER, f'✅ {TARGETS[kind]}: {title} (<code>{chat["id"]}</code>).\n'
+                         'Изменить привязку: /bind', MENU)
 
     def send(self, chat, text, markup=None, photo=None):
         args = {'chat_id': chat, 'parse_mode': 'HTML'}
@@ -151,7 +179,9 @@ class Bot:
                              keyboard([button(topic, 'support:' + topic) for topic in CONTACTS]))
         if text == NEW:
             if not self.group or not self.channel:
-                return self.send(uid, 'Приём заявок пока не настроен.')
+                hint = ('Откройте /bind и выберите канал и группу.' if uid == OWNER
+                        else 'Напишите в поддержку: ' + CONTACTS['По боту'] + '.')
+                return self.send(uid, 'Приём заявок пока не настроен. ' + hint)
             self.drafts[uid] = {'stage': 'photo'}
             return self.send(uid, 'Пришлите одно фото с согласия человека или нажмите «Без фото».',
                              {'keyboard': [[SKIP, CANCEL]], 'resize_keyboard': True})
@@ -298,6 +328,8 @@ class Bot:
     def handle(self, update):
         if 'callback_query' in update:
             return self.callback(update['callback_query'])
+        if 'my_chat_member' in update:
+            return self.added(update['my_chat_member'])
         msg = update.get('message')
         if not msg:
             return
@@ -332,10 +364,11 @@ def main():
     api = Telegram(token)
     bot = Bot(api, sqlite3.connect(ROOT / 'posts.sqlite3'), config, api('getMe')['username'])
     offset = 0
-    print('Бот запущен', flush=True)
+    print(f'Бот запущен · канал: {bot.channel} · группа: {bot.group}', flush=True)
     while True:
         try:
-            updates = api('getUpdates', timeout=30, offset=offset, allowed_updates=['message', 'callback_query'])
+            updates = api('getUpdates', timeout=30, offset=offset,
+                          allowed_updates=['message', 'callback_query', 'my_chat_member'])
             for update in updates:
                 offset = update['update_id'] + 1
                 bot.handle(update)
@@ -343,7 +376,7 @@ def main():
             logging.error('%s', exc)
             time.sleep(3)
         except Exception as exc:
-            logging.error('Ошибка обработки: %s', type(exc).__name__)
+            logging.error('Ошибка обработки: %s: %s', type(exc).__name__, exc)
             time.sleep(3)
 
 
