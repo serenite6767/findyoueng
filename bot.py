@@ -1,4 +1,5 @@
 import logging
+import os
 import secrets
 import sqlite3
 import time
@@ -323,13 +324,12 @@ class Bot:
 
 
 def main():
+    token = os.getenv('BOT_TOKEN', '').strip()
+    if not token:
+        raise SystemExit('Задайте переменную окружения BOT_TOKEN')
     path = ROOT / 'config.toml'
-    if not path.exists():
-        raise SystemExit('Создайте config.toml по образцу config.example.toml')
-    config = tomllib.loads(path.read_text(encoding='utf-8-sig'))
-    if not config.get('token'):
-        raise SystemExit('Заполните token в config.toml')
-    api = Telegram(config['token'])
+    config = tomllib.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+    api = Telegram(token)
     bot = Bot(api, sqlite3.connect(ROOT / 'posts.sqlite3'), config, api('getMe')['username'])
     offset = 0
     print('Бот запущен', flush=True)
